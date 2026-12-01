@@ -2,28 +2,19 @@ import logging
 from collections import defaultdict
 from typing import Callable, Any
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%H:%M:%S"
-)
-
 class EventBus:
-    """Trạm trung chuyển sự kiện Pub/Sub trung tâm giữa Core và Plugins."""
+    """Trạm Pub/Sub bọc chống crash cho toàn bộ hệ thống."""
 
     def __init__(self):
-        self._subscribers: dict[str, list[Callable[[Any], None]]] = defaultdict(list)
+        self._subscribers: dict[str, list[Callable[[dict], None]]] = defaultdict(list)
 
-    def subscribe(self, event_name: str, callback: Callable[[Any], None]) -> None:
-        """Đăng ký lắng nghe một sự kiện."""
+    def subscribe(self, event_name: str, callback: Callable[[dict], None]) -> None:
         self._subscribers[event_name].append(callback)
-        logging.info(f"[EventBus] Đã đăng ký '{callback.__name__}' vào sự kiện '{event_name}'")
 
     def publish(self, event_name: str, data: dict | None = None) -> None:
-        """Phát một sự kiện tới tất cả các module đang lắng nghe."""
         payload = data or {}
-        for callback in self._subscribers.get(event_name, []):
+        for cb in list(self._subscribers.get(event_name, [])):
             try:
-                callback(payload)
+                cb(payload)
             except Exception as e:
-                logging.error(f"[EventBus] Lỗi khi xử lý '{event_name}' tại {callback.__name__}: {e}")
+                logging.error(f"[EventBus] Lỗi tại sự kiện '{event_name}' ({cb.__name__}): {e}")

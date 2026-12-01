@@ -1,0 +1,4 @@
+Preamp: -12 dB
+Filter: ON LP Fc 350 Hz
+Filter: ON LP Fc 350 Hz
+Filter: ON LP Fc 350 Hz

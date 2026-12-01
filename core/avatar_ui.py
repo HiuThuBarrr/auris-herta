@@ -1,40 +1,47 @@
 import os
 import logging
-from PySide6.QtCore import Qt, QTimer, Signal, QObject, QPoint
+from PySide6.QtCore import Qt, Signal, QObject, QPoint
 from PySide6.QtGui import QPixmap, QPainter, QColor, QBrush, QFont, QAction
 from PySide6.QtWidgets import QWidget, QApplication, QMenu
 
 class UiBridge(QObject):
-    """Cầu nối an toàn luồng (Thread-safe) để cập nhật UI từ các luồng nền."""
-    update_state_signal = Signal(str, str, int)  # (sprite_name, speech_text, duration_ms)
+    display_signal = Signal(str, str)
+    visualizer_signal = Signal(list)
 
 class HertaAvatarWindow(QWidget):
-    """Cửa sổ nhân vật 2D trong suốt nằm ở góc dưới bên phải màn hình."""
+    """Cửa sổ Herta 2D trong suốt, Visualizer FFT và Menu chuột phải."""
 
-    def __init__(self, bus):
+    def __init__(self, bus, on_open_settings, on_reset_audio):
         super().__init__()
         self.bus = bus
-        self.bridge = UiBridge()
-        self.bridge.update_state_signal.connect(self._apply_visual_state)
+        self.on_open_settings = on_open_settings
+        self.on_reset_audio = on_reset_audio
 
-        self.current_sprite_name = "idle"
+        self.bridge = UiBridge()
+        self.bridge.display_signal.connect(self._apply_display)
+        self.bridge.visualizer_signal.connect(self._apply_visualizer)
+
+        self.current_mood = "idle"
         self.speech_text = ""
         self.pixmap: QPixmap | None = None
+        self.fft_bars: list[float] = [0.05] * 12
         self._drag_pos: QPoint | None = None
 
         self._init_window()
         self._load_sprite("idle")
 
-        self.speech_timer = QTimer(self)
-        self.speech_timer.setSingleShot(True)
-        self.speech_timer.timeout.connect(self._clear_speech)
-
-        # Lắng nghe sự kiện từ EventBus
-        self.bus.subscribe("HERTA_REACT", self._on_herta_react)
+        self.bus.subscribe(
+            "AVATAR_DISPLAY",
+            lambda d: self.bridge.display_signal.emit(d.get("mood", "idle"), d.get("text", ""))
+        )
+        self.bus.subscribe(
+            "VISUALIZER_DATA",
+            lambda d: self.bridge.visualizer_signal.emit(d.get("bars", []))
+        )
 
     def _init_window(self) -> None:
         self.setWindowTitle("Auris")
-        self.setFixedSize(260, 320)
+        self.setFixedSize(260, 330)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -42,75 +49,81 @@ class HertaAvatarWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
-        # Đặt vị trí mặc định ở góc dưới bên phải (trên thanh Taskbar)
         screen = QApplication.primaryScreen().availableGeometry()
         self.move(screen.width() - self.width() - 20, screen.height() - self.height())
 
-    def _load_sprite(self, sprite_name: str) -> None:
-        path = os.path.join("assets", "avatar", f"{sprite_name}.png")
+    def _load_sprite(self, mood: str) -> None:
+        path = os.path.join("assets", "avatar", f"{mood}.png")
         if os.path.exists(path):
             self.pixmap = QPixmap(path).scaled(
-                220, 220,
+                210, 210,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation
             )
         else:
-            logging.warning(f"[UI Warning] Không tìm thấy ảnh '{path}', dùng hình tạm.")
             self.pixmap = None
-        self.current_sprite_name = sprite_name
-        self.update()
+        self.current_mood = mood
 
-    def _on_herta_react(self, data: dict) -> None:
-        sprite = data.get("sprite", "idle")
-        text = data.get("text", "")
-        duration = data.get("duration_ms", 4000)
-        self.bridge.update_state_signal.emit(sprite, text, duration)
-
-    def _apply_visual_state(self, sprite: str, text: str, duration_ms: int) -> None:
-        self._load_sprite(sprite)
+    def _apply_display(self, mood: str, text: str) -> None:
+        self._load_sprite(mood)
         self.speech_text = text
         self.update()
-        if duration_ms > 0:
-            self.speech_timer.start(duration_ms)
 
-    def _clear_speech(self) -> None:
-        self.speech_text = ""
-        self._load_sprite("idle")
+    def _apply_visualizer(self, bars: list) -> None:
+        if bars:
+            self.fft_bars = bars[:12]
+            self.update()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # 1. Vẽ bong bóng thoại nếu có
+        # 1. Bong bóng thoại
         if self.speech_text:
-            bubble_rect = self.rect().adjusted(10, 5, -10, -230)
-            painter.setBrush(QBrush(QColor(25, 25, 35, 230)))
+            rect = self.rect().adjusted(8, 5, -8, -240)
+            painter.setBrush(QBrush(QColor(24, 24, 36, 235)))
             painter.setPen(QColor(180, 140, 255))
-            painter.drawRoundedRect(bubble_rect, 12, 12)
+            painter.drawRoundedRect(rect, 12, 12)
 
             painter.setPen(QColor(255, 255, 255))
             painter.setFont(QFont("Segoe UI", 9))
             painter.drawText(
-                bubble_rect.adjusted(10, 6, -10, -6),
+                rect.adjusted(10, 6, -10, -6),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
                 self.speech_text
             )
 
-        # 2. Vẽ nhân vật Herta (hoặc hình tròn placeholder nếu chưa có ảnh)
-        avatar_x, avatar_y = 20, 95
+        # 2. Ảnh nhân vật Herta (hoặc hình đại diện tạm nếu chưa có ảnh)
         if self.pixmap:
-            painter.drawPixmap(avatar_x, avatar_y, self.pixmap)
+            painter.drawPixmap(25, 95, self.pixmap)
         else:
-            color = QColor(255, 105, 135, 220) if self.current_sprite_name == "angry" else QColor(130, 170, 255, 220)
-            painter.setBrush(QBrush(color))
+            colors = {
+                "angry": QColor(240, 90, 120, 225),
+                "blush": QColor(255, 150, 190, 225),
+                "idle": QColor(125, 160, 250, 225),
+            }
+            painter.setBrush(QBrush(colors.get(self.current_mood, colors["idle"])))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(55, 115, 150, 150)
+            painter.drawEllipse(55, 110, 150, 150)
 
             painter.setPen(QColor(255, 255, 255))
             painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-            painter.drawText(55, 115, 150, 150, Qt.AlignmentFlag.AlignCenter, f"Herta\n[{self.current_sprite_name}]")
+            painter.drawText(
+                55, 110, 150, 150,
+                Qt.AlignmentFlag.AlignCenter,
+                f"Herta\n[{self.current_mood}]"
+            )
 
-    # Kéo thả nhân vật quanh màn hình
+        # 3. Thanh Visualizer gọn dưới chân nhân vật
+        bar_w, gap, base_y, max_h = 10, 5, 320, 32
+        start_x = (self.width() - (len(self.fft_bars) * (bar_w + gap) - gap)) // 2
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor(175, 130, 255, 210)))
+        for i, val in enumerate(self.fft_bars):
+            h = max(4, int(min(1.0, val) * max_h))
+            x = start_x + i * (bar_w + gap)
+            painter.drawRoundedRect(x, base_y - h, bar_w, h, 3, 3)
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
@@ -122,16 +135,29 @@ class HertaAvatarWindow(QWidget):
     def mouseReleaseEvent(self, event) -> None:
         self._drag_pos = None
 
-    # Menu chuột phải
     def contextMenuEvent(self, event) -> None:
         menu = QMenu(self)
-        test_action = QAction("Chọc thử Herta (Test)", self)
-        test_action.triggered.connect(lambda: self.bus.publish("TEST_TRIGGER", {}))
 
-        quit_action = QAction("Thoát Auris", self)
-        quit_action.triggered.connect(QApplication.instance().quit)
+        test_act = QAction("Chọc thử Herta (Test)", self)
+        test_act.triggered.connect(lambda: self.bus.publish("SPEECH_REQUEST", {
+            "text": "Hứ! Bấm cái gì mà bấm? Ngồi thẳng cái lưng lên đi!",
+            "mood": "angry",
+            "priority": "NORMAL",
+            "duration_ms": 3500
+        }))
 
-        menu.addAction(test_action)
+        settings_act = QAction("Cài đặt hệ thống (Settings)", self)
+        settings_act.triggered.connect(self.on_open_settings)
+
+        reset_act = QAction("Khôi phục âm thanh gốc ngay", self)
+        reset_act.triggered.connect(self.on_reset_audio)
+
+        quit_act = QAction("Thoát Auris", self)
+        quit_act.triggered.connect(QApplication.instance().quit)
+
+        menu.addAction(test_act)
+        menu.addAction(settings_act)
         menu.addSeparator()
-        menu.addAction(quit_action)
+        menu.addAction(reset_act)
+        menu.addAction(quit_act)
         menu.exec(event.globalPos())

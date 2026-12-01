@@ -1,17 +1,18 @@
 # QUY TẮC PHÁT TRIỂN DỰ ÁN AURIS (PROJECT HERTA 2.0)
 
-## 1. Tổng quan & Bối cảnh
-- **Ứng dụng:** Auris (Desktop Assistant chạy ngầm trên Windows).
-- **Nhân vật:** Herta (2D Avatar góc dưới bên phải màn hình, tính cách Tsundere sắc sảo, hay bắt bẻ kỹ thuật nhưng quan tâm sức khỏe đôi tai và cột sống người dùng).
-- **Công nghệ cốt lõi:** Python 3.10+, giao diện `PySide6` (nền trong suốt, always-on-top), xử lý âm thanh Windows qua `pycaw`, `pyaudiowpatch` và `Equalizer APO`, thị giác máy tính qua `mediapipe` & `opencv-python`.
+## 1. Kiến trúc 3 tầng bắt buộc
+1. **Tầng 1 `core/` (ĐÓNG BĂNG):** Tuyệt đối không sửa đổi các tệp trong `core/` trừ khi có yêu cầu trực tiếp từ Chủ dự án.
+2. **Tầng 2 `sdk/` (CÔNG CỤ DÙNG CHUNG):** Mọi tính năng chỉ được tương tác với hệ thống thông qua đối tượng `ctx: FeatureContext` (`sdk/context.py`).
+3. **Tầng 3 `features/` (TỰ TRỊ):** Mỗi tính năng là 1 thư mục độc lập `features/fXX_ten_tinh_nang/` chứa `__init__.py`, code logic và thư mục `media/` riêng (âm thanh `.ogg`/`.mp3`).
 
-## 2. Kiến trúc bắt buộc (Event-Driven Plugin)
-1. **Không sửa đổi `core/` tự do:** Các file trong `core/` (`event_bus.py`, `avatar_ui.py`, `audio_out.py`, `sensors.py`) là lõi dùng chung. Tuyệt đối không sửa đổi trực tiếp nếu không được yêu cầu rõ ràng.
-2. **Mỗi tính năng = 1 file trong `plugins/`:** Mọi tính năng mới (`p01_...` đến `p36_...`) phải nằm độc lập trong một file `.py` thuộc thư mục `plugins/`.
-3. **Giao tiếp qua `EventBus`:** Các plugin KHÔNG được import hay gọi trực tiếp UI hoặc phần cứng. Mọi giao tiếp phải thông qua `bus.publish(...)` và `bus.subscribe(...)`.
-4. **Cấu trúc chuẩn của 1 file Plugin:** Mỗi file trong `plugins/` bắt buộc phải có hàm khởi tạo `def register(bus):` để `main.py` tự động nạp khi khởi động.
+## 2. Hợp đồng tính năng (Feature Contract)
+Mọi file `features/fXX_.../__init__.py` BẮT BUỘC phải có:
+- Từ điển `FEATURE_META` (gồm `id`, `name`, `description`, `author`, `hardware`, `default_enabled`).
+- Hàm `def setup(ctx):` làm điểm khởi chạy.
+- Khối `if __name__ == "__main__":` gọi `run_standalone(setup)` từ `sdk.testing` để chạy thử độc lập trên Terminal.
 
-## 3. Quy tắc an toàn & Hiệu năng
-- Luôn kiểm tra `os.path.exists(path)` trước khi đọc file ảnh hoặc âm thanh trong `assets/`. Thiếu file chỉ ghi log cảnh báo, tuyệt đối không làm crash app.
-- Các tác vụ chạy nền (đọc mic, webcam, đếm giờ) phải chạy trên luồng riêng (`threading.Thread` với `daemon=True`) để không làm đơ giao diện `PySide6`.
-- Lời thoại của Herta phải giữ đúng văn phong Tsundere (kiêu kỳ, càu nhàu, hay dùng thuật ngữ âm thanh/tần số để bắt bẻ).
+## 3. Quy tắc phòng thủ & Tính cách
+- **Phần cứng:** BẮT BUỘC truy cập WASAPI, Webcam, Micro qua `ctx.hardware` (Lazy Hardware Hub). Không tự mở `cv2.VideoCapture` hay luồng âm thanh riêng.
+- **Equalizer APO:** BẮT BUỘC dùng `ctx.eq.apply_filter(...)` và `ctx.eq.clear()`.
+- **Thoại Herta:** Dùng `ctx.say(text, mood, voice_file, priority)` với mức ưu tiên `HIGH` (cảnh báo tai), `NORMAL` (nhắc tư thế/EQ), `LOW` (yapping). Giữ đúng văn phong Tsundere sắc sảo của Herta.
+- **Thư viện tùy chọn:** Nếu dùng `mediapipe` hoặc `cv2`, phải bọc `try...except ImportError` để máy chưa cài gói Vision vẫn chạy được app.
