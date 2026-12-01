@@ -1,4 +1,5 @@
-import time
+import math
+import os
 import logging
 from ctypes import cast, POINTER
 import comtypes
@@ -28,15 +29,17 @@ class PycawAudioController:
         return cast(interface, POINTER(IAudioEndpointVolume))
 
     def get_volume_info(self) -> tuple[float, float]:
-        """Trả về (volume_percent [0..100], volume_db [<= 0.0])."""
+        """Trả về (volume_percent [0..100], physical_attenuation_db [<= 0.0])."""
         try:
             vol = self._get_endpoint()
-            pct = float(vol.GetMasterVolumeLevelScalar() * 100.0)
-            db = float(vol.GetMasterVolumeLevel())
-            return pct, db
+            scalar = float(vol.GetMasterVolumeLevelScalar())
+            pct = scalar * 100.0
+            # Quy đổi suy hao tuyến tính sang dB chuẩn xác (30% -> -10.46 dB)
+            phys_db = 20.0 * math.log10(max(1e-4, scalar))
+            return pct, phys_db
         except Exception as e:
             logging.debug(f"[Pycaw] Lỗi đọc volume: {e}")
-            return 50.0, -10.0
+            return 50.0, -6.02
 
     def clamp_volume(self, max_percent: float) -> bool:
         """Ép âm lượng hệ thống kéo xuống max_percent nếu đang vượt ngưỡng."""
@@ -52,16 +55,33 @@ class PycawAudioController:
             logging.debug(f"[Pycaw] Lỗi ép trần volume: {e}")
             return False
 
+    def step_down_session_volume(self, step: float = 0.15, min_scalar: float = 0.2) -> bool:
+        """Hạ bớt âm lượng riêng của ứng dụng đang phát nhạc ồn nhất (Spotify, Chrome...)."""
+        try:
+            try:
+                comtypes.CoInitialize()
+            except OSError:
+                pass
+            my_pid = os.getpid()
+            changed = False
+            for session in AudioUtilities.GetAllSessions():
+                if session.Process and session.Process.pid != my_pid:
+                    svol = session.SimpleAudioVolume
+                    cur = float(svol.GetMasterVolume())
+                    if cur > min_scalar:
+                        svol.SetMasterVolume(max(min_scalar, cur - step), None)
+                        changed = True
+            return changed
+        except Exception as e:
+            logging.debug(f"[Pycaw] Lỗi hạ session volume: {e}")
+            return False
+
     def set_balance(self, pan: float) -> None:
-        """
-        Bẻ cân bằng kênh Trái/Phải:
-        pan = -1.0 (lệch hẳn trái), 0.0 (cân bằng 50/50), +1.0 (lệch hẳn phải).
-        """
+        """Bẻ cân bằng kênh Trái/Phải: -1.0 (trái) đến +1.0 (phải)."""
         try:
             pan = max(-1.0, min(1.0, float(pan)))
             vol = self._get_endpoint()
-            ch_count = vol.GetChannelCount()
-            if ch_count < 2:
+            if vol.GetChannelCount() < 2:
                 return
 
             master = float(vol.GetMasterVolumeLevelScalar())
@@ -75,14 +95,11 @@ class PycawAudioController:
             logging.debug(f"[Pycaw] Lỗi chỉnh balance: {e}")
 
     def reset_all(self) -> None:
-        """Khôi phục cân bằng kênh loa trái/phải về 50/50."""
         self.set_balance(0.0)
         logging.info("[Pycaw] Đã trả cân bằng kênh âm thanh về 50/50.")
 
 
 class ScopedAudioClient:
-    """Wrapper gắn sẵn feature_id để plugin gọi ctx.audio.clamp_volume / set_balance / reset."""
-
     def __init__(self, root_client: PycawAudioController, feature_id: str):
         self._root = root_client
         self._fid = feature_id
@@ -92,6 +109,9 @@ class ScopedAudioClient:
 
     def clamp_volume(self, max_percent: float) -> bool:
         return self._root.clamp_volume(max_percent)
+
+    def step_down_session_volume(self, step: float = 0.15, min_scalar: float = 0.2) -> bool:
+        return self._root.step_down_session_volume(step, min_scalar)
 
     def set_balance(self, pan: float) -> None:
         self._root.set_balance(pan)
