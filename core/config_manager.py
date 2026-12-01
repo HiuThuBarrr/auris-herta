@@ -4,7 +4,6 @@ import logging
 from typing import Any
 
 DEFAULT_CONFIG = {
-    "eq_apo_config_dir": r"C:\Program Files\EqualizerAPO\config",
     "camera_index": 0,
     "enable_camera": True,
     "enable_mic": True,
@@ -12,7 +11,17 @@ DEFAULT_CONFIG = {
     "ducking_level": 0.3,
     "low_priority_cooldown_sec": 180,
     "enabled_features": {},
-    "feature_settings": {}
+    "feature_settings": {},
+    "avatar_anim": {
+        "breath_amp": 2.2,               # Biên độ nhịp thở (px)
+        "music_bounce_enabled": True,    # Bật nhún theo nhạc
+        "music_bounce_strength": 1.0,    # Độ mạnh nhún theo nhạc (0.0 -> 2.5)
+        "idle_eye_enabled": True,        # Tự đảo mắt tự nhiên khi chuột đứng im
+        "idle_eye_delay_sec": 2.5,       # Thời gian chuột đứng im để chuyển sang mắt tự nhiên
+        "eye_track_strength": 1.0,       # Độ nhạy liếc mắt theo chuột (0.0 -> 1.5)
+        "close_eyes_on_headpat": True,   # Nhắm mắt khi được xoa đầu
+        "mouth_speed_ms": 110            # Tốc độ nhép miệng (ms)
+    }
 }
 
 class ConfigManager:
@@ -31,6 +40,9 @@ class ConfigManager:
                 loaded = json.load(f)
             merged = json.loads(json.dumps(DEFAULT_CONFIG))
             merged.update(loaded)
+            anim_merged = DEFAULT_CONFIG["avatar_anim"].copy()
+            anim_merged.update(loaded.get("avatar_anim", {}))
+            merged["avatar_anim"] = anim_merged
             return merged
         except Exception as e:
             logging.error(f"[Config] Lỗi đọc {self.path} ({e}), khôi phục mặc định.")

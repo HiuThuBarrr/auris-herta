@@ -66,8 +66,15 @@ def main() -> None:
 
     features_meta = load_features(bus, config, audio_dsp, hardware_hub)
 
+    avatar = None
+
     def open_settings():
-        dlg = SettingsDialog(config, features_meta, hardware_hub)
+        dlg = SettingsDialog(
+            config,
+            features_meta,
+            hardware_hub,
+            on_anim_changed=lambda cfg: avatar.apply_anim_settings(cfg) if avatar else None,
+        )
         dlg.exec()
 
     def emergency_reset_audio():
@@ -79,11 +86,11 @@ def main() -> None:
             "duration_ms": 3000,
         })
 
-    avatar = HertaAvatarWindow(bus, open_settings, emergency_reset_audio)
+    avatar = HertaAvatarWindow(bus, config, open_settings, emergency_reset_audio)
     avatar.show()
 
     bus.publish("SPEECH_REQUEST", {
-        "text": "Auris đã khởi động. Đừng có vặn volume quá to hay ngồi gù lưng trước mặt ta!",
+        "text": "Auris đã khởi động. Đừng có vặn volume quá to hay ngồi gù lưng trước mặt tôi!",
         "mood": "idle",
         "priority": "NORMAL",
         "duration_ms": 4000,
