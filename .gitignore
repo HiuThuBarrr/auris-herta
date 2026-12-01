@@ -1,0 +1,20 @@
+# Môi trường ảo & Cache Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Biến môi trường & Khóa bảo mật
+.env
+.env.local
+
+# Cấu hình IDE cá nhân
+.vscode/
+.idea/
+
+# File đóng gói & Log tạm
+build/
+dist/
+*.spec
+*.log
