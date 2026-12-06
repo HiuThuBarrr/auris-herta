@@ -195,6 +195,31 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(eye_group)
         layout.addStretch()
+        
+
+        # Nhóm 3: Né chuột (Mờ đi & Bấm xuyên qua)
+        ghost_group = QGroupBox("Chế độ né chuột (Mờ đi & Bấm xuyên qua)")
+        g_layout = QVBoxLayout(ghost_group)
+
+        self.hover_ghost_check = QCheckBox("Mờ đi và cho phép bấm xuyên qua khi di chuột vào avatar")
+        self.hover_ghost_check.setChecked(bool(anim.get("hover_ghost_enabled", False)))
+        g_layout.addWidget(self.hover_ghost_check)
+
+        ghost_val = int(round(float(anim.get("hover_ghost_opacity", 0.25)) * 100))
+        g_row = QHBoxLayout()
+        g_row.addWidget(QLabel("Độ rõ hiển thị khi chuột đè lên:"))
+        self.ghost_opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.ghost_opacity_slider.setRange(5, 90)  # 5% (gần như tàng hình) -> 90%
+        self.ghost_opacity_slider.setValue(ghost_val)
+        self.ghost_opacity_label = QLabel(f"{ghost_val}%")
+        self.ghost_opacity_label.setFixedWidth(48)
+        self.ghost_opacity_slider.valueChanged.connect(lambda v: self.ghost_opacity_label.setText(f"{v}%"))
+        g_row.addWidget(self.ghost_opacity_slider)
+        g_row.addWidget(self.ghost_opacity_label)
+        g_layout.addLayout(g_row)
+
+        layout.addWidget(ghost_group)
+
         return page
 
     # ---------- TAB 3: TÍNH NĂNG (FEATURES) ----------
@@ -241,6 +266,8 @@ class SettingsDialog(QDialog):
             "eye_track_strength": round(self.eye_track_slider.value() / 100.0, 2),
             "close_eyes_on_headpat": self.pat_close_eyes_check.isChecked(),
             "mouth_speed_ms": int(self.mouth_speed_slider.value()),
+            "hover_ghost_enabled": self.hover_ghost_check.isChecked(),
+            "hover_ghost_opacity": round(self.ghost_opacity_slider.value() / 100.0, 2),
         }
         self.config.set("avatar_anim", anim_cfg)
 
