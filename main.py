@@ -89,6 +89,7 @@ def main() -> None:
 
     avatar = HertaAvatarWindow(bus, config, open_settings, emergency_reset_audio)
     avatar.show()
+    hardware_hub.start_audio()
 
     # Icon dưới khay hệ thống (System Tray) để luôn mở Settings / Thoát kể cả khi avatar đang xuyên chuột
     tray = QSystemTrayIcon(app)
