@@ -3,73 +3,56 @@ import time
 
 FEATURE_META = {
     "id": "f01_ear_safety",
-    "name": "Bảo vệ thính giác (Lì là phạt)",
-    "description": "Kiểm soát trần Windows Volume và độ lớn thực tế (dB) qua pycaw.",
+    "name": "Bảo vệ thính giác (Trần Windows Volume)",
+    "description": "Khóa trần % âm lượng Windows. Nếu kéo vượt trần sẽ làm muddy âm thanh và tự hồi sau vài giây.",
     "author": "Thành viên 2",
-    "hardware": ["wasapi"],
+    "hardware": [],
     "default_enabled": True,
 }
 
 
 def setup(ctx) -> None:
-    state = {"loud_since": None, "punished": False, "last_log": 0.0}
+    state = {
+        "muddy_until": 0.0,
+        "last_scold": 0.0,
+    }
 
-    def on_audio(rms_db: float, _bars) -> None:
+    def check_volume_guard() -> None:
         now = time.time()
         max_vol_pct = float(ctx.get_setting("max_volume_pct", 30.0))
-        limit_eff_db = float(ctx.get_setting("limit_effective_db", -24.0))
+        muddy_sec = float(ctx.get_setting("muddy_duration_sec", 4.0))
 
-        vol_pct, phys_db = ctx.audio.get_volume_info()
-        effective_db = rms_db + phys_db
-        is_playing = rms_db > -55.0
+        cur_vol = ctx.audio.get_volume_percent()
 
-        if now - state["last_log"] >= 1.0:
-            state["last_log"] = now
-            print(
-                f"[f01] WinVol: {vol_pct:.0f}% ({phys_db:.1f}dB) "
-                f"| WASAPI: {rms_db:.1f} dBFS | Thực tế: {effective_db:.1f} dB (Ngưỡng: {limit_eff_db:.0f} dB)"
-            )
+        # 1. Nếu kéo vượt trần Windows Volume -> Phạt ngay lập tức
+        if cur_vol > (max_vol_pct + 0.5):
+            ctx.audio.apply_muddy(safe_volume_pct=max_vol_pct)
+            state["muddy_until"] = now + muddy_sec
 
-        if not ctx.is_enabled():
-            if state["punished"]:
-                ctx.audio.reset()
-                state["punished"] = False
-            return
-
-        over_win_vol = is_playing and (vol_pct > max_vol_pct)
-        over_eff_db = is_playing and (effective_db > limit_eff_db)
-
-        if over_win_vol or over_eff_db:
-            if over_win_vol:
-                ctx.audio.clamp_volume(max_vol_pct)
-            if over_eff_db:
-                ctx.audio.step_down_session_volume(step=0.12, min_scalar=0.25)
-
-            if state["loud_since"] is None:
-                state["loud_since"] = now
-            elif (now - state["loud_since"] >= 2.0) and not state["punished"]:
-                state["punished"] = True
-                ctx.audio.set_balance(-0.55)
+            if now - state["last_scold"] >= 3.5:
+                state["last_scold"] = now
                 ctx.say(
-                    text="Âm lượng thực tế vượt ngưỡng an toàn rồi đấy! Tôi ghìm nhỏ lại và bẻ lệch kênh cho cậu chừa!",
+                    text=f"Tôi đã đặt trần {max_vol_pct:.0f}% rồi mà cậu vẫn cố kéo lên à? Chịu khó nghe bí tiếng vài giây cho chừa!",
                     mood="angry",
                     voice_file="scold.ogg",
                     priority="HIGH",
-                    duration_ms=4500,
+                    duration_ms=3500,
                 )
-        else:
-            state["loud_since"] = None
-            if state["punished"] and (vol_pct <= max_vol_pct) and (effective_db <= limit_eff_db - 2.0):
-                state["punished"] = False
-                ctx.audio.reset()
-                ctx.say(
-                    text="Hạ xuống mức an toàn rồi thì tôi trả cân bằng âm thanh lại cho cậu.",
-                    mood="blush",
-                    priority="NORMAL",
-                    duration_ms=3000,
-                )
+            return
 
-    ctx.hardware.subscribe_audio(on_audio)
+        # 2. Hết thời gian phạt muddy -> Tự động khôi phục âm thanh trong trẻo
+        if state["muddy_until"] > 0.0 and now >= state["muddy_until"]:
+            state["muddy_until"] = 0.0
+            ctx.audio.clear_muddy()
+            ctx.say(
+                text="Hết thời gian phạt rồi đấy. Lần sau đừng có tự ý vặn quá tay nữa nhé!",
+                mood="idle",
+                priority="NORMAL",
+                duration_ms=2800,
+            )
+
+    # Quét nhẹ mỗi 0.25s, không cần bật WASAPI nếu chỉ giám sát trần Windows Volume
+    ctx.run_background(check_volume_guard, interval_sec=0.25)
 
 
 if __name__ == "__main__":

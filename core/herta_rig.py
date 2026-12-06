@@ -56,6 +56,7 @@ class HertaRig25D:
         self._idle_gaze_x = 0.0
         self._idle_gaze_y = 0.0
         self._next_idle_gaze_at = time.time() + 1.5
+        self._idle_bob = 0.0
 
         # Nhún theo nhạc (Beat Detector)
         self.bass_smooth = 0.0
@@ -190,6 +191,8 @@ class HertaRig25D:
             target_y = dy * track_strength
             follow_rate = min(1.0, dt * 9.0)
 
+        target_x = max(-0.45, min(0.45, target_x))
+        target_y = max(-0.32, min(0.32, target_y))
         self.look_x += (target_x - self.look_x) * follow_rate
         self.look_y += (target_y - self.look_y) * follow_rate
 
@@ -224,6 +227,7 @@ class HertaRig25D:
         # 3. Nhịp thở sub-pixel & lắc tóc mềm
         breath_amp = float(self._cfg("breath_amp", 2.2))
         self._breath_offset = math.sin(now * 2.2) * breath_amp
+        self._idle_bob = math.sin(now * 1.6) * 2.2
         self.hair_sway = (
             math.sin(now * 1.7) * 2.2
             + self.bass_smooth * 5.0 * (music_strength if music_enabled else 0.0)
@@ -268,8 +272,13 @@ class HertaRig25D:
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         # Tổng dịch chuyển dọc dạng số thực (sub-pixel, tuyệt đối không ép int)
-        body_y = self._breath_offset * 0.6 + self.bounce_spring.pos * 0.45 + self._music_bob * 0.55
-        head_y = self._breath_offset + self.bounce_spring.pos + self._music_bob
+        body_y = (
+            self._breath_offset * 0.6
+            + self._idle_bob * 0.65
+            + self.bounce_spring.pos * 0.45
+            + self._music_bob * 0.55
+        )
+        head_y = self._breath_offset + self._idle_bob + self.bounce_spring.pos + self._music_bob
 
         head_px = self.look_x * 4.0
         head_py = self.look_y * 3.0 + head_y

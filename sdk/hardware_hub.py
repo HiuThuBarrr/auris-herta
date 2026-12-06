@@ -28,7 +28,11 @@ class LazyHardwareHub:
 
     def subscribe_audio(self, callback) -> None:
         self._audio_subs.append(callback)
-        if not self._audio_thread:
+        self.start_audio()
+
+    def start_audio(self) -> None:
+        """Start WASAPI loopback even when audio is consumed through the event bus."""
+        if self._audio_thread is None or not self._audio_thread.is_alive():
             self._audio_thread = threading.Thread(target=self._audio_loop, daemon=True, name="Hub-WASAPI")
             self._audio_thread.start()
 

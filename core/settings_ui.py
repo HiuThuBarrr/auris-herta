@@ -89,22 +89,16 @@ class SettingsDialog(QDialog):
         vol_row.addWidget(self.vol_label)
         ear_layout.addLayout(vol_row)
 
-        cur_eff_db = int(self.config.get_feature_setting("f01_ear_safety", "limit_effective_db", -30))
-        db_row = QHBoxLayout()
-        db_row.addWidget(QLabel("Ngưỡng âm thực tế:"))
-        self.db_slider = QSlider(Qt.Orientation.Horizontal)
-        self.db_slider.setRange(-60, 0)
-        self.db_slider.setValue(cur_eff_db)
-        self.db_label = QLabel(f"{cur_eff_db} dB")
-        self.db_label.setFixedWidth(52)
-        self.db_slider.valueChanged.connect(lambda v: self.db_label.setText(f"{v} dB"))
-        db_row.addWidget(self.db_slider)
-        db_row.addWidget(self.db_label)
-        ear_layout.addLayout(db_row)
+        cur_muddy_sec = int(self.config.get_feature_setting("f01_ear_safety", "muddy_duration_sec", 4))
+        muddy_row = QHBoxLayout()
+        muddy_row.addWidget(QLabel("Thời gian phạt muddy (giây):"))
+        self.muddy_spin = QSpinBox()
+        self.muddy_spin.setRange(1, 15)
+        self.muddy_spin.setValue(cur_muddy_sec)
+        muddy_row.addWidget(self.muddy_spin)
+        muddy_row.addStretch()
+        ear_layout.addLayout(muddy_row)
 
-        calib_btn = QPushButton("Lấy mức đang nghe hiện tại làm ngưỡng tối đa")
-        calib_btn.clicked.connect(self._calibrate_ear_limit)
-        ear_layout.addWidget(calib_btn)
         layout.addWidget(ear_group)
 
         layout.addStretch()
@@ -229,21 +223,6 @@ class SettingsDialog(QDialog):
         layout.addWidget(scroll)
         return page
 
-    def _calibrate_ear_limit(self) -> None:
-        if not self.hardware_hub:
-            return
-        vol_pct, vol_db = self.hardware_hub.get_master_volume_info()
-        eff_db = int(round(self.hardware_hub.latest_rms_db + vol_db))
-        vol_int = max(5, min(100, int(round(vol_pct))))
-        eff_clamped = max(-60, min(0, eff_db))
-
-        self.vol_slider.setValue(vol_int)
-        self.db_slider.setValue(eff_clamped)
-        QMessageBox.information(
-            self,
-            "Hiệu chuẩn tai nghe",
-            f"Đã chốt ngưỡng theo mức hiện tại:\n- Trần Windows Volume: {vol_int}%\n- Ngưỡng thực tế: {eff_clamped} dB",
-        )
 
     def _save_and_close(self) -> None:
         self.config.set("enable_camera", self.cam_check.isChecked())
@@ -251,7 +230,7 @@ class SettingsDialog(QDialog):
         self.config.set("enable_mic", self.mic_check.isChecked())
 
         self.config.set_feature_setting("f01_ear_safety", "max_volume_pct", float(self.vol_slider.value()))
-        self.config.set_feature_setting("f01_ear_safety", "limit_effective_db", float(self.db_slider.value()))
+        self.config.set_feature_setting("f01_ear_safety", "muddy_duration_sec", float(self.muddy_spin.value()))
 
         anim_cfg = {
             "breath_amp": round(self.breath_slider.value() / 10.0, 2),

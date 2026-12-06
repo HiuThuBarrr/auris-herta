@@ -88,6 +88,7 @@ def main() -> None:
 
     avatar = HertaAvatarWindow(bus, config, open_settings, emergency_reset_audio)
     avatar.show()
+    hardware_hub.start_audio()
 
     bus.publish("SPEECH_REQUEST", {
         "text": "Auris đã khởi động. Đừng có vặn volume quá to hay ngồi gù lưng trước mặt tôi!",
