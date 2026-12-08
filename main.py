@@ -3,7 +3,8 @@ import sys
 import atexit
 import importlib
 import logging
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QAction, QIcon
+from PySide6.QtWidgets import QApplication, QMenu, QStyle, QSystemTrayIcon
 
 from core.config_manager import ConfigManager
 from core.event_bus import EventBus
@@ -89,6 +90,31 @@ def main() -> None:
     avatar = HertaAvatarWindow(bus, config, open_settings, emergency_reset_audio)
     avatar.show()
     hardware_hub.start_audio()
+
+    # Icon dưới khay hệ thống (System Tray) để luôn mở Settings / Thoát kể cả khi avatar đang xuyên chuột
+    tray = QSystemTrayIcon(app)
+    icon_path = os.path.join("assets", "avatar", "idle.png")
+    tray_icon = QIcon(icon_path) if os.path.exists(icon_path) else app.style().standardIcon(QStyle.StandardPixmap.SP_MediaVolume)
+    tray.setIcon(tray_icon)
+    tray.setToolTip("Auris (Herta 2.0) - Giữ Ctrl khi rê vào Herta để tương tác")
+
+    tray_menu = QMenu()
+    tray_settings = QAction("Cài đặt hệ thống (Settings)", tray_menu)
+    tray_settings.triggered.connect(open_settings)
+
+    tray_reset = QAction("Khôi phục âm thanh gốc ngay", tray_menu)
+    tray_reset.triggered.connect(emergency_reset_audio)
+
+    tray_quit = QAction("Thoát Auris", tray_menu)
+    tray_quit.triggered.connect(app.quit)
+
+    tray_menu.addAction(tray_settings)
+    tray_menu.addAction(tray_reset)
+    tray_menu.addSeparator()
+    tray_menu.addAction(tray_quit)
+    tray.setContextMenu(tray_menu)
+    tray.activated.connect(lambda reason: open_settings() if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None)
+    tray.show()
 
     bus.publish("SPEECH_REQUEST", {
         "text": "Auris đã khởi động. Đừng có vặn volume quá to hay ngồi gù lưng trước mặt tôi!",

@@ -20,7 +20,9 @@ DEFAULT_CONFIG = {
         "idle_eye_delay_sec": 2.5,       # Thời gian chuột đứng im để chuyển sang mắt tự nhiên
         "eye_track_strength": 1.0,       # Độ nhạy liếc mắt theo chuột (0.0 -> 1.5)
         "close_eyes_on_headpat": True,   # Nhắm mắt khi được xoa đầu
-        "mouth_speed_ms": 110            # Tốc độ nhép miệng (ms)
+        "mouth_speed_ms": 110,            # Tốc độ nhép miệng (ms)
+        "hover_ghost_enabled": False,    # Bật/tắt mờ đi & bấm xuyên qua khi di chuột vào
+        "hover_ghost_opacity": 0.25      # Độ mờ khi chuột đè lên (0.05 -> 0.90)
     }
 }
 
