@@ -1,7 +1,9 @@
+import ctypes
 import os
+import sys
 import time
 from PySide6.QtCore import QPoint, QPointF, Qt, QTimer, Signal, QObject
-from PySide6.QtGui import QAction, QBrush, QColor, QFont, QPainter, QPixmap
+from PySide6.QtGui import QAction, QBrush, QColor, QCursor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from core.herta_rig import HertaRig25D
@@ -26,11 +28,12 @@ POKE_LINES = [
 
 
 class HertaAvatarWindow(QWidget):
-    """Cửa sổ Herta 2.5D trong suốt, Visualizer FFT, tương tác lặp lại và Menu chuột phải."""
+    """Cửa sổ Herta 2.5D trong suốt, Visualizer FFT, né chuột xuyên thấu và Menu chuột phải."""
 
     def __init__(self, bus, config, on_open_settings, on_reset_audio):
         super().__init__()
         self.bus = bus
+        self.config = config
         self.on_open_settings = on_open_settings
         self.on_reset_audio = on_reset_audio
 
@@ -50,10 +53,15 @@ class HertaAvatarWindow(QWidget):
         self._poke_idx = 0
         self._last_react_time = 0.0
 
+        # Trạng thái làm mờ & bấm xuyên qua khi hover
+        self._anim_cfg = dict(config.get("avatar_anim", {}))
+        self._is_click_through = False
+        self._current_opacity = 1.0
+
         self.rig = HertaRig25D(
             layers_dir=os.path.join("assets", "avatar", "layers"),
             size=240,
-            anim_cfg=config.get("avatar_anim", {}),
+            anim_cfg=self._anim_cfg,
         )
 
         self._init_window()
@@ -71,7 +79,7 @@ class HertaAvatarWindow(QWidget):
         self._last_tick = time.time()
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._on_anim_tick)
-        self._anim_timer.start(16)  # ~60 FPS để lò xo & ánh mắt chuyển động liền mạch
+        self._anim_timer.start(16)
 
     def _init_window(self) -> None:
         self.setWindowTitle("Auris")
@@ -88,7 +96,56 @@ class HertaAvatarWindow(QWidget):
         self.move(screen.width() - self.width() - 20, screen.height() - self.height())
 
     def apply_anim_settings(self, anim_cfg: dict) -> None:
-        self.rig.apply_settings(anim_cfg)
+        self._anim_cfg = dict(anim_cfg or {})
+        self.rig.apply_settings(self._anim_cfg)
+        if not self._anim_cfg.get("hover_ghost_enabled", False):
+            self._set_click_through(False)
+
+    def _set_click_through(self, enable: bool) -> None:
+        """Bật/tắt trạng thái bấm xuyên qua cửa sổ trên Windows mà không gây nháy hình."""
+        if self._is_click_through == enable:
+            return
+        self._is_click_through = enable
+
+        if sys.platform == "win32":
+            hwnd = int(self.winId())
+            GWL_EXSTYLE = -20
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_LAYERED = 0x00080000
+            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if enable:
+                style |= WS_EX_TRANSPARENT | WS_EX_LAYERED
+            else:
+                style &= ~WS_EX_TRANSPARENT
+            ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        else:
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForInput, enable)
+
+    def _is_ctrl_pressed(self) -> bool:
+        """Kiểm tra phím Ctrl vật lý toàn hệ thống (không phụ thuộc cửa sổ đang focus)."""
+        if sys.platform == "win32":
+            VK_CONTROL = 0x11
+            return bool(ctypes.windll.user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+        return bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
+
+    def _update_hover_ghost(self, dt: float) -> None:
+        ghost_enabled = bool(self._anim_cfg.get("hover_ghost_enabled", False))
+        ctrl_held = self._is_ctrl_pressed()
+
+        if not ghost_enabled or ctrl_held:
+            self._set_click_through(False)
+            target_opacity = 1.0
+        else:
+            local_cursor = self.mapFromGlobal(QCursor.pos())
+            is_hovered = self.rect().contains(local_cursor) and not self._dragging
+            self._set_click_through(is_hovered)
+            target_opacity = (
+                float(self._anim_cfg.get("hover_ghost_opacity", 0.25))
+                if is_hovered
+                else 1.0
+            )
+
+        self._current_opacity += (target_opacity - self._current_opacity) * min(1.0, dt * 16.0)#chuyen nmuot ma
 
     def _load_fallback_sprite(self, mood: str) -> None:
         path = os.path.join("assets", "avatar", f"{mood}.png")
@@ -119,7 +176,6 @@ class HertaAvatarWindow(QWidget):
         return ox, oy
 
     def _trigger_reaction(self, text: str, mood: str) -> None:
-        # Cập nhật trực tiếp biểu cảm + thoại để phản hồi ngay lập tức khi tương tác nhiều lần
         self._apply_display(mood, text)
         self.bus.publish(
             "SPEECH_REQUEST",
@@ -135,6 +191,8 @@ class HertaAvatarWindow(QWidget):
         now = time.time()
         dt = min(0.05, max(0.001, now - self._last_tick))
         self._last_tick = now
+
+        self._update_hover_ghost(dt)
 
         ox, oy = self._rig_offset()
         center_global = self.mapToGlobal(
@@ -154,6 +212,7 @@ class HertaAvatarWindow(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(max(0.05, min(1.0, self._current_opacity)))
 
         if self.speech_text:
             rect = self.rect().adjusted(8, 6, -8, -284)
