@@ -7,3 +7,4 @@ sounddevice>=0.4.6
 mediapipe>=0.10.10
 opencv-python>=4.9.0
 scipy>=1.11.0
+vosk>=0.3.45

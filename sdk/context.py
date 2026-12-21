@@ -3,6 +3,7 @@ import threading
 import logging
 from typing import Any
 from sdk.audio_dsp import ScopedAudioClient
+from sdk.eq_apo import EqualizerApoClient
 
 
 class FeatureContext:
@@ -15,6 +16,7 @@ class FeatureContext:
         self.bus = bus
         self.config = config
         self.audio = ScopedAudioClient(audio_dsp, feature_id)
+        self.eq = EqualizerApoClient(config, feature_id)
         self.hardware = hardware_hub
 
     def is_enabled(self) -> bool:

@@ -47,6 +47,7 @@ def setup(ctx) -> None:
             ctx.say(
                 text="Hết thời gian phạt rồi đấy. Lần sau đừng có tự ý vặn quá tay nữa nhé!",
                 mood="idle",
+                voice_file="reset_ok.ogg",
                 priority="NORMAL",
                 duration_ms=2800,
             )

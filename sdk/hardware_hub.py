@@ -15,6 +15,8 @@ class LazyHardwareHub:
         self._audio_subs: list = []
         self._camera_subs: list = []
         self._mic_subs: list = []
+        self._mic_pcm_subs: list = []
+        self._mic_lock = threading.Lock()
 
         self._audio_thread: threading.Thread | None = None
         self._camera_thread: threading.Thread | None = None
@@ -37,14 +39,42 @@ class LazyHardwareHub:
             self._audio_thread.start()
 
     def subscribe_camera(self, callback) -> None:
-        self._camera_subs.append(callback)
+        if callback not in self._camera_subs:
+            self._camera_subs.append(callback)
         if not self._camera_thread:
             self._camera_thread = threading.Thread(target=self._camera_loop, daemon=True, name="Hub-Camera")
             self._camera_thread.start()
 
+    def unsubscribe_camera(self, callback) -> None:
+        if callback in self._camera_subs:
+            self._camera_subs.remove(callback)
+
     def subscribe_mic(self, callback) -> None:
-        self._mic_subs.append(callback)
-        if not self._mic_thread:
+        with self._mic_lock:
+            if callback not in self._mic_subs:
+                self._mic_subs.append(callback)
+            self._start_mic()
+
+    def unsubscribe_mic(self, callback) -> None:
+        with self._mic_lock:
+            if callback in self._mic_subs:
+                self._mic_subs.remove(callback)
+
+    def subscribe_mic_pcm(self, callback) -> None:
+        """Subscribe to (PCM16 mono bytes, sample rate) from the shared mic."""
+        with self._mic_lock:
+            if callback not in self._mic_pcm_subs:
+                self._mic_pcm_subs.append(callback)
+            self._start_mic()
+
+    def unsubscribe_mic_pcm(self, callback) -> None:
+        with self._mic_lock:
+            if callback in self._mic_pcm_subs:
+                self._mic_pcm_subs.remove(callback)
+
+    def _start_mic(self) -> None:
+        if not self._stop_event.is_set() and (
+                self._mic_thread is None or not self._mic_thread.is_alive()):
             self._mic_thread = threading.Thread(target=self._mic_loop, daemon=True, name="Hub-Mic")
             self._mic_thread.start()
 
@@ -170,27 +200,34 @@ class LazyHardwareHub:
             return
 
         cap = None
+        active_index = None
         while not self._stop_event.is_set():
             if not self.config.get("enable_camera", True) or not self._camera_subs:
                 if cap is not None:
                     cap.release()
                     cap = None
+                    active_index = None
                     logging.info("[HardwareHub] Đã giải phóng Webcam.")
                 self._stop_event.wait(2.0)
                 continue
 
+            idx = int(self.config.get("camera_index", 0))
+            if cap is not None and idx != active_index:
+                cap.release()
+                cap = None
+                active_index = None
             if cap is None:
-                idx = int(self.config.get("camera_index", 0))
                 cap = cv2.VideoCapture(idx)
                 if not cap.isOpened():
                     logging.warning(f"[HardwareHub] Không mở được Webcam index={idx}.")
                     cap = None
                     self._stop_event.wait(5.0)
                     continue
+                active_index = idx
 
             ret, frame = cap.read()
             if ret:
-                for cb in list(self._camera_subs):
+                for cb in tuple(self._camera_subs):
                     try:
                         cb(frame)
                     except Exception as e:
@@ -202,27 +239,54 @@ class LazyHardwareHub:
             cap.release()
 
     def _mic_loop(self) -> None:
-        """Đọc Micro cơ bản trả về mức ồn RMS (dBFS)."""
+        """Read one shared mic stream for speech input and RMS subscribers."""
         try:
             import sounddevice as sd
         except ImportError:
             logging.warning("[HardwareHub] Thiếu sounddevice. Bỏ qua Micro.")
             return
 
+        rate = 16000
+        block_size = rate // 4
         while not self._stop_event.is_set():
-            if not self.config.get("enable_mic", True) or not self._mic_subs:
-                self._stop_event.wait(2.0)
+            if not self.config.get("enable_mic", True) or not (self._mic_subs or self._mic_pcm_subs):
+                self._stop_event.wait(0.25)
                 continue
             try:
-                rec = sd.rec(int(0.5 * 16000), samplerate=16000, channels=1, dtype="float32")
-                sd.wait()
-                rms = float(np.sqrt(np.mean(rec ** 2)) + 1e-9)
-                rms_db = float(20.0 * np.log10(rms))
-                for cb in list(self._mic_subs):
-                    try:
-                        cb(rms_db)
-                    except Exception as e:
-                        logging.error(f"[HardwareHub-Mic] Lỗi callback: {e}")
+                with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
+                                       blocksize=block_size) as stream:
+                    rms_window = b""
+                    next_rms = 0.0
+                    while not self._stop_event.is_set() and self.config.get("enable_mic", True):
+                        with self._mic_lock:
+                            rms_subs, pcm_subs = tuple(self._mic_subs), tuple(self._mic_pcm_subs)
+                        if not (rms_subs or pcm_subs):
+                            break
+                        data, overflowed = stream.read(block_size)
+                        if self._stop_event.is_set() or not self.config.get("enable_mic", True):
+                            break
+                        if overflowed:
+                            rms_window = b""
+                            continue
+                        pcm = bytes(data)
+                        for cb in pcm_subs:
+                            try:
+                                cb(pcm, rate)
+                            except Exception:
+                                logging.exception("[HardwareHub-Mic] Lỗi callback PCM.")
+                        now = time.monotonic()
+                        if rms_subs and now >= next_rms:
+                            rms_window += pcm
+                            if len(rms_window) >= rate:
+                                samples = np.frombuffer(rms_window, dtype=np.int16).astype(np.float32)
+                                rms = float(np.sqrt(np.mean((samples / 32768) ** 2)) + 1e-9)
+                                rms_db = float(20.0 * np.log10(rms))
+                                for cb in rms_subs:
+                                    try:
+                                        cb(rms_db)
+                                    except Exception:
+                                        logging.exception("[HardwareHub-Mic] Lỗi callback RMS.")
+                                next_rms, rms_window = now + 2.0, b""
             except Exception as e:
                 logging.warning(f"[HardwareHub] Lỗi đọc Micro: {e}")
                 self._stop_event.wait(5.0)

@@ -1,9 +1,13 @@
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
-    QVBoxLayout, QWidget
+    QVBoxLayout, QWidget, QLineEdit
 )
+import hmac
+
+SECRET_PASSWORD = "herta36"
 
 
 class SettingsDialog(QDialog):
@@ -16,17 +20,28 @@ class SettingsDialog(QDialog):
         hardware_hub,
         on_anim_changed=None,
         parent=None,
+        on_secret_voice=None,
     ):
         super().__init__(parent)
         self.config = config_manager
         self.features_meta = features_meta
         self.hardware_hub = hardware_hub
         self.on_anim_changed = on_anim_changed
+        self.on_secret_voice = on_secret_voice
         self.feature_checkboxes: dict[str, QCheckBox] = {}
+        self.feature_controls = {}
+        self.preview_states = {}
+        self.preview_labels = {}
+        self.preview_callbacks = {}
 
         self.setWindowTitle("Auris - Cài đặt hệ thống (Herta 2.0)")
-        self.setMinimumSize(500, 480)
+        self.setMinimumSize(820, 720)
         self._build_ui()
+        self.finished.connect(self._stop_previews)
+        self.preview_timer = QTimer(self)
+        self.preview_timer.setInterval(150)
+        self.preview_timer.timeout.connect(self._refresh_previews)
+        self.preview_timer.start()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -35,6 +50,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_audio_hw_tab(), "Âm thanh & Phần cứng")
         tabs.addTab(self._build_herta_anim_tab(), "Diễn hoạt Herta 2.5D")
         tabs.addTab(self._build_features_tab(), "Tính năng")
+        tabs.addTab(self._build_secret_tab(), "Mật mã")
         root.addWidget(tabs)
 
         btn_row = QHBoxLayout()
@@ -46,6 +62,36 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(save_btn)
         btn_row.addWidget(cancel_btn)
         root.addLayout(btn_row)
+
+    def _build_secret_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        self.secret_input = QLineEdit()
+        self.secret_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.secret_input.setPlaceholderText("Nhập mật mã")
+
+        self.secret_status = QLabel()
+        unlock = QPushButton("Xác nhận")
+        unlock.clicked.connect(self._try_secret)
+
+        layout.addWidget(self.secret_input)
+        layout.addWidget(unlock)
+        layout.addWidget(self.secret_status)
+        layout.addStretch()
+        return page
+
+
+    def _try_secret(self):
+        entered = self.secret_input.text()
+        self.secret_input.clear()
+
+        if hmac.compare_digest(entered, SECRET_PASSWORD):
+            if self.on_secret_voice:
+                self.on_secret_voice()
+            self.secret_status.setText("")
+        else:
+            self.secret_status.setText("Mật mã không đúng.")
 
     # ---------- TAB 1: ÂM THANH & PHẦN CỨNG ----------
     def _build_audio_hw_tab(self) -> QWidget:
@@ -232,21 +278,151 @@ class SettingsDialog(QDialog):
         content = QWidget()
         vbox = QVBoxLayout(content)
 
-        if not self.features_meta:
-            vbox.addWidget(QLabel("Chưa có tính năng nào trong thư mục features/"))
-        else:
-            for meta in self.features_meta:
-                fid = meta["id"]
-                cb = QCheckBox(f"{meta.get('name', fid)}  [{fid}]")
-                cb.setToolTip(meta.get("description", ""))
-                cb.setChecked(self.config.is_feature_enabled(fid, meta.get("default_enabled", True)))
-                self.feature_checkboxes[fid] = cb
-                vbox.addWidget(cb)
-
+        for meta in self.features_meta:
+            fid = meta["id"]
+            cb = QCheckBox(f"{meta.get('name', fid)}  [{fid}]")
+            cb.setToolTip(meta.get("description", ""))
+            cb.setChecked(self.config.is_feature_enabled(fid, meta.get("default_enabled", True)))
+            self.feature_checkboxes[fid] = cb
+            vbox.addWidget(cb)
         vbox.addStretch()
         scroll.setWidget(content)
         layout.addWidget(scroll)
+
+        detail_tabs = QTabWidget()
+        detail_tabs.addTab(self._build_feature_settings_page(
+            "f02_auto_eq", "Auto-EQ", (
+                ("listen_minutes", "Thời gian nghe trước khi áp dụng (phút)", 75, 15, 180, 5, 0),
+                ("filter_freq_hz", "Tần số lọc (Hz)", 3000, 500, 10000, 100, 0),
+                ("filter_gain_db", "Mức giảm (dB)", -2.5, -8, 0, 0.5, 1),
+                ("filter_q", "Độ rộng Q", 1.0, 0.2, 5, 0.1, 1),
+                ("audio_threshold_db", "Ngưỡng phát hiện âm thanh (dBFS)", -45, -80, 0, 1, 0),
+                ("quiet_reset_sec", "Thời gian im lặng để đặt lại (giây)", 300, 10, 1800, 10, 0),
+            )), "F02")
+        detail_tabs.addTab(self._build_feature_settings_page(
+            "f03_posture_pan", "Tư thế", (
+                ("sample_sec", "Chu kỳ phân tích (giây)", 3, 0.5, 15, 0.5, 1),
+                ("calibration_sec", "Thời gian lấy tư thế chuẩn (giây)", 10, 2, 60, 1, 0),
+                ("warn_sec", "Thời gian sai tư thế để nhắc (giây)", 10, 2, 120, 1, 0),
+                ("pan_delay_sec", "Thời gian trước khi chỉnh cân bằng (giây)", 15, 2, 180, 1, 0),
+                ("recovery_sec", "Thời gian ngồi thẳng để phục hồi (giây)", 10, 2, 120, 1, 0),
+                ("cooldown_sec", "Nghỉ giữa các lần nhắc (giây)", 180, 10, 1800, 10, 0),
+                ("drop_fraction", "Ngưỡng gục người (tỉ lệ 0-1)", 0.15, 0.05, 0.5, 0.01, 2),
+                ("tilt_deg", "Ngưỡng nghiêng vai (độ)", 7, 2, 30, 1, 0),
+                ("min_confidence", "Độ tin cậy nhận diện (0-1)", 0.5, 0.1, 1, 0.05, 2),
+            ), hardware="camera"), "F03")
+        detail_tabs.addTab(self._build_feature_settings_page(
+            "f04_anti_sleep", "Chống buồn ngủ", (
+                ("eyes_closed_sec", "Nhắm mắt liên tục để nhắc (giây)", 8, 1, 60, 1, 0),
+                ("head_down_sec", "Gục đầu liên tục để nhắc (giây)", 8, 1, 60, 1, 0),
+                ("head_down_deg", "Góc cúi đầu (độ)", 30, 5, 80, 1, 0),
+                ("followup_sec", "Khoảng cách nhắc lần hai (giây)", 15, 3, 120, 1, 0),
+                ("cooldown_sec", "Nghỉ giữa các lượt nhắc (giây)", 180, 10, 1800, 10, 0),
+                ("eye_closed_score", "Ngưỡng nhắm mắt (0-1)", 0.6, 0.1, 1, 0.05, 2),
+                ("eye_closed_ratio", "Ngưỡng độ mở mắt (tỉ lệ)", 0.19, 0.05, 0.5, 0.01, 2),
+                ("frame_gap_sec", "Giới hạn mất hình (giây)", 4.5, 1, 20, 0.5, 1),
+                ("alarm_volume", "Âm lượng báo thức (0-1)", 0.35, 0, 1, 0.05, 2),
+            ), hardware="camera"), "F04")
+        detail_tabs.addTab(self._build_feature_settings_page(
+            "f05_herta_dice", "Xúc xắc", (
+                ("round_interval_sec", "Thời gian mỗi lượt (giây)", 2, 2, 10, 0.5, 1),
+                ("voice_commands_enabled", "Điều khiển bằng giọng nói", True, None, None, None, None),
+            ), hardware="mic"), "F05")
+        layout.addWidget(detail_tabs, 1)
         return page
+
+    def _build_feature_settings_page(self, feature_id, title, schema, hardware=None):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        group = QGroupBox(f"Cài đặt {title} ({feature_id})")
+        form = QVBoxLayout(group)
+        controls = {}
+        for key, label, default, minimum, maximum, step, decimals in schema:
+            row = QHBoxLayout()
+            if isinstance(default, bool):
+                control = QCheckBox(label)
+                control.setChecked(bool(self.config.get_feature_setting(feature_id, key, default)))
+            else:
+                row.addWidget(QLabel(label))
+                control = QDoubleSpinBox()
+                control.setRange(minimum, maximum)
+                control.setSingleStep(step)
+                control.setDecimals(decimals)
+                control.setValue(float(self.config.get_feature_setting(feature_id, key, default)))
+                row.addWidget(control)
+            controls[key] = control
+            if isinstance(default, bool):
+                form.addWidget(control)
+            else:
+                row.addStretch()
+                form.addLayout(row)
+        self.feature_controls[feature_id] = controls
+        layout.addWidget(group)
+
+        if hardware == "camera":
+            preview = QLabel("Preview camera đang tắt")
+            preview.setMinimumSize(360, 200)
+            preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            preview.setStyleSheet("background: #15191b; color: #d7dddf; border: 1px solid #667276;")
+            toggle = QCheckBox("Bật preview camera")
+            state = {"frame": None}
+            callback = lambda frame, state=state: state.__setitem__("frame", frame.copy())
+            toggle.toggled.connect(
+                lambda enabled, cb=callback, state=state, label=preview:
+                    self._set_camera_preview(enabled, cb, state, label))
+            layout.addWidget(toggle)
+            layout.addWidget(preview)
+            self.preview_states[feature_id] = state
+            self.preview_labels[feature_id] = preview
+            self.preview_callbacks[feature_id] = callback
+        elif hardware == "mic":
+            self.mic_preview_state = {"rms": None}
+            self.mic_preview_callback = lambda rms: self.mic_preview_state.__setitem__("rms", rms)
+            self.mic_preview_label = QLabel("Micro preview đang tắt")
+            toggle = QCheckBox("Bật đo tín hiệu micro")
+            toggle.toggled.connect(self._set_mic_preview)
+            layout.addWidget(toggle)
+            layout.addWidget(self.mic_preview_label)
+
+        layout.addStretch()
+        return page
+
+    def _set_camera_preview(self, enabled, callback, state, label):
+        if enabled:
+            state["frame"] = None
+            self.hardware_hub.subscribe_camera(callback)
+            label.setText("Đang chờ camera…")
+        else:
+            self.hardware_hub.unsubscribe_camera(callback)
+            label.setPixmap(QPixmap())
+            label.setText("Preview camera đang tắt")
+
+    def _set_mic_preview(self, enabled):
+        if enabled:
+            self.mic_preview_state["rms"] = None
+            self.hardware_hub.subscribe_mic(self.mic_preview_callback)
+            self.mic_preview_label.setText("Đang chờ tín hiệu micro…")
+        else:
+            self.hardware_hub.unsubscribe_mic(self.mic_preview_callback)
+            self.mic_preview_label.setText("Micro preview đang tắt")
+
+    def _refresh_previews(self):
+        for feature_id, state in self.preview_states.items():
+            frame = state.get("frame")
+            if frame is None:
+                continue
+            height, width = frame.shape[:2]
+            image = QImage(frame.data, width, height, frame.strides[0],
+                           QImage.Format.Format_BGR888).copy()
+            pixmap = QPixmap.fromImage(image).scaled(
+                self.preview_labels[feature_id].size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation)
+            self.preview_labels[feature_id].setPixmap(pixmap)
+        if hasattr(self, "mic_preview_state"):
+            rms = self.mic_preview_state.get("rms")
+            if rms is not None:
+                self.mic_preview_label.setText(f"Tín hiệu micro: {rms:.1f} dBFS")
 
 
     def _save_and_close(self) -> None:
@@ -256,6 +432,11 @@ class SettingsDialog(QDialog):
 
         self.config.set_feature_setting("f01_ear_safety", "max_volume_pct", float(self.vol_slider.value()))
         self.config.set_feature_setting("f01_ear_safety", "muddy_duration_sec", float(self.muddy_spin.value()))
+
+        for feature_id, controls in self.feature_controls.items():
+            for key, control in controls.items():
+                value = control.isChecked() if isinstance(control, QCheckBox) else control.value()
+                self.config.set_feature_setting(feature_id, key, value)
 
         anim_cfg = {
             "breath_amp": round(self.breath_slider.value() / 10.0, 2),
@@ -281,3 +462,14 @@ class SettingsDialog(QDialog):
 
         QMessageBox.information(self, "Auris", "Đã lưu cấu hình! Herta đã áp dụng thay đổi.")
         self.accept()
+
+    def _stop_previews(self, *_):
+        for callback in self.preview_callbacks.values():
+            if self.hardware_hub:
+                self.hardware_hub.unsubscribe_camera(callback)
+        if self.hardware_hub and hasattr(self, "mic_preview_callback"):
+            self.hardware_hub.unsubscribe_mic(self.mic_preview_callback)
+
+    def closeEvent(self, event):
+        self._stop_previews()
+        super().closeEvent(event)
