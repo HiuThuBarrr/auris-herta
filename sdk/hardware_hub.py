@@ -39,15 +39,26 @@ class LazyHardwareHub:
             self._audio_thread.start()
 
     def subscribe_camera(self, callback) -> None:
-        self._camera_subs.append(callback)
+        if callback not in self._camera_subs:
+            self._camera_subs.append(callback)
         if not self._camera_thread:
             self._camera_thread = threading.Thread(target=self._camera_loop, daemon=True, name="Hub-Camera")
             self._camera_thread.start()
 
+    def unsubscribe_camera(self, callback) -> None:
+        if callback in self._camera_subs:
+            self._camera_subs.remove(callback)
+
     def subscribe_mic(self, callback) -> None:
         with self._mic_lock:
-            self._mic_subs.append(callback)
+            if callback not in self._mic_subs:
+                self._mic_subs.append(callback)
             self._start_mic()
+
+    def unsubscribe_mic(self, callback) -> None:
+        with self._mic_lock:
+            if callback in self._mic_subs:
+                self._mic_subs.remove(callback)
 
     def subscribe_mic_pcm(self, callback) -> None:
         """Subscribe to (PCM16 mono bytes, sample rate) from the shared mic."""
@@ -189,27 +200,34 @@ class LazyHardwareHub:
             return
 
         cap = None
+        active_index = None
         while not self._stop_event.is_set():
             if not self.config.get("enable_camera", True) or not self._camera_subs:
                 if cap is not None:
                     cap.release()
                     cap = None
+                    active_index = None
                     logging.info("[HardwareHub] Đã giải phóng Webcam.")
                 self._stop_event.wait(2.0)
                 continue
 
+            idx = int(self.config.get("camera_index", 0))
+            if cap is not None and idx != active_index:
+                cap.release()
+                cap = None
+                active_index = None
             if cap is None:
-                idx = int(self.config.get("camera_index", 0))
                 cap = cv2.VideoCapture(idx)
                 if not cap.isOpened():
                     logging.warning(f"[HardwareHub] Không mở được Webcam index={idx}.")
                     cap = None
                     self._stop_event.wait(5.0)
                     continue
+                active_index = idx
 
             ret, frame = cap.read()
             if ret:
-                for cb in list(self._camera_subs):
+                for cb in tuple(self._camera_subs):
                     try:
                         cb(frame)
                     except Exception as e:

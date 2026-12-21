@@ -37,6 +37,13 @@ def setup(ctx, *, persist_baseline=True):
         logging.warning("[f03] Thiếu thư viện vision: %s", exc)
         return
 
+    def test_feature(request):
+        if request.get("id") == FEATURE_META["id"] and ctx.is_enabled():
+            ctx.say("Đã nhận lệnh thử. Ta đang theo dõi tư thế qua camera.",
+                    mood="idle", priority="NORMAL",
+                    voice_file="posture_test.ogg" if
+                    (Path(ctx.media_dir) / "posture_test.ogg").is_file() else None)
+
     # The hub has no unsubscribe. Keep at most one fresh frame while active.
     lock = threading.Lock()
     stop = threading.Event()
@@ -90,7 +97,9 @@ def setup(ctx, *, persist_baseline=True):
             subscribed = True
         if saved is None:
             ctx.say("Ngồi thẳng và nhìn vào camera để ta lấy tư thế chuẩn.",
-                    mood="idle", priority="NORMAL")
+                    mood="idle", priority="NORMAL",
+                    voice_file="posture_calibration.ogg" if
+                    (Path(ctx.media_dir) / "posture_calibration.ogg").is_file() else None)
         else:
             logging.info("[f03] Đang dùng tư thế chuẩn đã lưu.")
         return settings
@@ -113,16 +122,26 @@ def setup(ctx, *, persist_baseline=True):
             del sample, frame, rgb, result
             cue = tracker.update(pose, stamp, settings)
             if not stop.is_set() and ctx.is_enabled():
+                was_neutral = applied == 0.0
                 balance(tracker.pan)
+                if was_neutral and tracker.pan != 0.0:
+                    voice = "posture_punish.ogg" if (
+                        Path(ctx.media_dir) / "posture_punish.ogg").is_file() else None
+                    ctx.say("Vẫn không chịu ngồi thẳng à? Ta chỉnh loa cho cậu nhớ đời!",
+                            mood="angry", priority="NORMAL",
+                            voice_file=voice)
                 if cue == "calibrated" and persist_baseline:
                     ctx.set_setting(BASELINE_KEY, list(tracker.baseline))
                     logging.info("[f03] Đã lấy tư thế chuẩn và ghi vào cài đặt.")
                 elif cue == "warn":
+                    voice = "posture_warn.ogg" if (
+                        Path(ctx.media_dir) / "posture_warn.ogg").is_file() else None
                     ctx.say(WARN, mood="angry", priority="NORMAL",
-                            voice_file="posture_warn.ogg")
+                            voice_file=voice)
                 elif cue == "recovered":
-                    ctx.say(RECOVERED, mood="smug", priority="NORMAL",
-                            voice_file="posture_recovered.ogg")
+                    voice = "posture_recovered.ogg" if (
+                        Path(ctx.media_dir) / "posture_recovered.ogg").is_file() else None
+                    ctx.say(RECOVERED, mood="smug", priority="NORMAL", voice_file=voice)
         elif last_frame is not None and now - last_frame >= settings.frame_timeout_sec:
             tracker.missing()
             balance(0.0)
@@ -145,6 +164,9 @@ def setup(ctx, *, persist_baseline=True):
                             poll = settings.poll_sec
                             due = 0
                             last_frame = None
+                        else:
+                            settings = Settings.read(ctx.get_setting)
+                            poll = settings.poll_sec
                         now = monotonic()
                         if now >= due:
                             due = now + settings.sample_sec

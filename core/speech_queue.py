@@ -16,6 +16,8 @@ class SpeechItem:
     mood: str = field(compare=False)
     voice_path: str | None = field(compare=False)
     duration_ms: int = field(compare=False)
+    voice_paths: tuple[str, ...] = field(compare=False, default=())
+    source: str = field(compare=False, default="")
 
 class SpeechQueueManager(QObject):
     """Hàng đợi thoại ưu tiên (HIGH/NORMAL/LOW) + Chống spam + QMediaPlayer + Audio Ducking."""
@@ -67,6 +69,8 @@ class SpeechQueueManager(QObject):
             mood=data.get("mood", "idle"),
             voice_path=data.get("voice_path"),
             duration_ms=int(data.get("duration_ms", 4000)),
+            voice_paths=tuple(data.get("voice_paths", ())),
+            source=str(data.get("source", "")),
         )
 
         # Thoại HIGH ngắt ngay thoại LOW đang phát
@@ -88,11 +92,18 @@ class SpeechQueueManager(QObject):
         item = heapq.heappop(self._queue)
         self._is_speaking = True
         self._current_priority = item.priority_val
+        self._current_source = item.source
+        self._current_voice_paths = tuple(
+            path for path in item.voice_paths if os.path.isfile(path)
+        )
+        self._current_voice_index = 0
         self.audio_output.setVolume(float(self.config.get("voice_volume", 0.85)))
 
         self.bus.publish("AVATAR_DISPLAY", {"text": item.text, "mood": item.mood})
 
-        if item.voice_path and os.path.exists(item.voice_path):
+        if self._current_voice_paths:
+            self._play_sequence_voice()
+        elif item.voice_path and os.path.exists(item.voice_path):
             self._apply_ducking()
             self.player.setSource(QUrl.fromLocalFile(os.path.abspath(item.voice_path)))
             self.player.play()
@@ -102,15 +113,29 @@ class SpeechQueueManager(QObject):
             self._fallback_timer.start(max(1500, item.duration_ms))
 
     def _on_media_status(self, status) -> None:
-        if status in (
-            QMediaPlayer.MediaStatus.EndOfMedia,
-            QMediaPlayer.MediaStatus.InvalidMedia,
-        ):
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            if self._current_voice_paths and self._current_voice_index + 1 < len(self._current_voice_paths):
+                self._current_voice_index += 1
+                self._play_sequence_voice()
+                return
+            self._finish_current()
+        elif status == QMediaPlayer.MediaStatus.InvalidMedia:
             self._finish_current()
 
+    def _play_sequence_voice(self) -> None:
+        self._apply_ducking()
+        path = self._current_voice_paths[self._current_voice_index]
+        self.player.setSource(QUrl.fromLocalFile(os.path.abspath(path)))
+        self.player.play()
+
     def _finish_current(self) -> None:
+        source = getattr(self, "_current_source", "")
         self._is_speaking = False
         self._current_priority = 99
+        self._current_voice_paths = ()
+        self._current_voice_index = 0
+        if source:
+            self.bus.publish("SPEECH_FINISHED", {"source": source})
         self._play_next()
 
     def _apply_ducking(self) -> None:

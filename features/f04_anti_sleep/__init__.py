@@ -23,13 +23,14 @@ FEATURE_META = {
 
 REMINDERS = (
     ("Ngủ gật rồi à? Mở mắt ra coi. Ta còn chưa nói xong đâu đấy!",
-     "smug", "LOW", "anti_sleep_first.ogg"),
+     "smug", "LOW", "sleepy_whisper.ogg"),
     ("Này, mở mắt ra. Ta đang nói với ngươi đấy!",
-     "angry", "NORMAL", None),
+     "angry", "NORMAL", "wake_up.ogg"),
 )
 HEAD_REMINDERS = (
-    "Gục đầu rồi à? Ngẩng lên coi. Ta còn chưa nói xong đâu đấy!",
-    "Này, ngẩng đầu lên. Ta đang nói với ngươi đấy!",
+    ("Gục đầu rồi à? Ngẩng lên coi. Ta còn chưa nói xong đâu đấy!",
+     "sleepy_whisper.ogg"),
+    ("Này, ngẩng đầu lên. Ta đang nói với ngươi đấy!", "wake_up.ogg"),
 )
 MODEL_NAME = "face_landmarker.task"
 LOG = logging.getLogger("f04_anti_sleep")
@@ -236,6 +237,15 @@ def setup(ctx):
         LOG.warning("Thiếu thư viện Vision: %s", exc)
         return
 
+    def test_feature(request):
+        if request.get("id") == FEATURE_META["id"] and ctx.is_enabled():
+            ctx.say("Đã nhận lệnh thử. Ta đang kiểm tra mắt và góc cúi đầu.",
+                    mood="idle", priority="NORMAL",
+                    voice_file="anti_sleep_test.ogg" if
+                    (Path(ctx.media_dir) / "anti_sleep_test.ogg").is_file() else None)
+
+    ctx.bus.subscribe("FEATURE_TEST", test_feature)
+
     request_alarm = create_alarm(ctx)
     diagnostics = getenv("AURIS_F04_DEBUG") == "1"
     condition = Condition()
@@ -285,8 +295,8 @@ def setup(ctx):
                     continue
 
                 try:
+                    settings = Settings.read(ctx)
                     if not accepting:
-                        settings = Settings.read(ctx)
                         if detector is None:
                             model = Path(ctx.dir) / ctx.get_setting(
                                 "model_path", f"models/{MODEL_NAME}")
@@ -344,7 +354,7 @@ def setup(ctx):
                     if reminder:
                         text, mood, priority, asset = REMINDERS[reminder - 1]
                         if tracker.reason == "head_down":
-                            text, asset = HEAD_REMINDERS[reminder - 1], None
+                            text, asset = HEAD_REMINDERS[reminder - 1]
                         voice = asset if asset and (Path(ctx.media_dir) / asset).is_file() else None
                         ctx.say(text, mood=mood, voice_file=voice, priority=priority)
                     sync_alarm()

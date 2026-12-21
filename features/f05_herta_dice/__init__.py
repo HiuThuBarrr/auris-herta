@@ -36,14 +36,14 @@ START_TEXT = "Ai tới đích trước thì thắng. Đừng trách ta nếu đ�
 STOP_TEXT = "Được rồi, ta cất xúc xắc đây."
 ROUND_LINES = {
     "win": ("angry", (
-        "Hừ, viên của ngươi hôm nay nhiệt tình nhỉ.",
-        "Được, ván này ta chịu. Đổ tiếp!",
-        "Cười bé thôi. Vẫn còn ván sau đấy.",
+        ("Hừ, viên của ngươi hôm nay nhiệt tình nhỉ.", "dice_win_01.ogg"),
+        ("Được, ván này ta chịu. Đổ tiếp!", "dice_win_02.ogg"),
+        ("Cười bé thôi. Vẫn còn ván sau đấy.", "dice_win_03.ogg"),
     )),
     "loss": ("smug", (
-        "Thấy chưa? Ta còn chưa kịp chọn viên đẹp.",
-        "Lại đây, ta cho ngươi cơ hội gỡ.",
-        "Ngươi vừa thua ta hay thua chính viên xúc xắc của mình vậy?",
+        ("Thấy chưa? Ta còn chưa kịp chọn viên đẹp.", "dice_loss_01.ogg"),
+        ("Lại đây, ta cho ngươi cơ hội gỡ.", "dice_loss_02.ogg"),
+        ("Ngươi vừa thua ta hay thua chính viên xúc xắc của mình vậy?", "dice_loss_03.ogg"),
     )),
 }
 
@@ -707,6 +707,7 @@ def setup(ctx):
 
     class DiceWindow(QWidget):
         voice_event = Signal(object)
+        test_requested = Signal()
 
         def __init__(self):
             super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
@@ -736,6 +737,8 @@ def setup(ctx):
             self.avatar_display = {}
             self.own_caption = None
             self.voice_event.connect(self.handle_voice, Qt.ConnectionType.QueuedConnection)
+            self.test_requested.connect(lambda: self.process_command("start"),
+                                        Qt.ConnectionType.QueuedConnection)
 
             grid = QGridLayout(self)
             grid.setContentsMargins(12, 12, 12, 12)
@@ -912,12 +915,13 @@ def setup(ctx):
                     self.stop_game()
                     LOG.exception("Không mở được khay xúc xắc. Có thể thử lại lệnh chơi.")
                     return
-                self.show_avatar_line(START_TEXT, "smug")
+                self.show_avatar_line(START_TEXT, "smug", "dice_start.ogg")
                 if self.voice_input is not None:
                     self.voice_input.set_playing(True)
                 LOG.info("Khay xúc xắc đã mở.")
             elif command == "stop":
-                self.stop_game()
+                self.show_avatar_line(STOP_TEXT, "idle", "dice_stop.ogg")
+                self.stop_game(preserve_caption=True)
 
         def open_tray(self):
             self.adjustSize()
@@ -1062,7 +1066,8 @@ def setup(ctx):
                 self.turn_status.setText(f"{RACERS[self.game.winner]} về đích trước!")
                 self.celebration.celebrate(self.game.winner)
                 mood, lines = ROUND_LINES["win" if self.game.winner == "player" else "loss"]
-                self.show_avatar_line(choice(lines), mood)
+                line, voice_file = choice(lines)
+                self.show_avatar_line(line, mood, voice_file)
                 return
             if self.last_roll == 6:
                 self.turn_status.setText(f"{self.turn_status.text()} Ra 6, {RACERS[self.racer]} được đổ tiếp!")
@@ -1096,12 +1101,22 @@ def setup(ctx):
         def observe_avatar_display(self, payload):
             self.avatar_display = payload
 
-        def show_avatar_line(self, text, mood):
+        def show_avatar_line(self, text, mood, voice_file=None):
             if self.avatar_display.get("text") and self.avatar_display is not self.own_caption:
                 return
             # Feature-owned text goes straight to the avatar so closing the game can cancel it.
             self.own_caption = {"text": text, "mood": mood}
             ctx.bus.publish("AVATAR_DISPLAY", self.own_caption)
+            voice_path = Path(ctx.media_dir) / voice_file if voice_file else None
+            if voice_path is not None and voice_path.is_file():
+                ctx.bus.publish("SPEECH_REQUEST", {
+                    "source": FEATURE_META["id"],
+                    "text": text,
+                    "mood": mood,
+                    "priority": "NORMAL",
+                    "duration_ms": CAPTION_DURATION_MS,
+                    "voice_path": str(voice_path.resolve()),
+                })
             self.caption_timer.start(CAPTION_DURATION_MS)
 
         def clear_avatar_line(self):
@@ -1110,7 +1125,7 @@ def setup(ctx):
                 ctx.bus.publish("AVATAR_DISPLAY", {"text": "", "mood": "idle"})
             self.own_caption = None
 
-        def stop_game(self):
+        def stop_game(self, preserve_caption=False):
             self.roll_timer.stop()
             self.reveal_timer.stop()
             self.animation_timer.stop()
@@ -1127,7 +1142,8 @@ def setup(ctx):
             self.game.stop()
             if self.voice_input is not None:
                 self.voice_input.set_playing(False)
-            self.clear_avatar_line()
+            if not preserve_caption:
+                self.clear_avatar_line()
             self.turn_status.clear()
             self.hide()
 
@@ -1142,6 +1158,11 @@ def setup(ctx):
 
     window = DiceWindow()
     app._auris_dice_window = window
+    ctx.bus.subscribe(
+        "FEATURE_TEST",
+        lambda request: window.test_requested.emit()
+        if request.get("id") == FEATURE_META["id"] and ctx.is_enabled() else None,
+    )
     app.aboutToQuit.connect(window.shutdown)
 
 

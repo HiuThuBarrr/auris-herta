@@ -4,7 +4,10 @@ import sys
 import time
 from PySide6.QtCore import QPoint, QPointF, Qt, QTimer, Signal, QObject
 from PySide6.QtGui import QAction, QBrush, QColor, QCursor, QFont, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QWidget
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QLabel, QMenu, QPushButton, QScrollArea,
+    QVBoxLayout, QWidget,
+)
 
 from core.herta_rig import HertaRig25D
 
@@ -14,28 +17,72 @@ class UiBridge(QObject):
     visualizer_signal = Signal(list)
 
 
+class SecretDialogueWindow(QDialog):
+    def __init__(self, text, parent=None):
+        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
+        self.setWindowTitle("Herta · Bí mật")
+        self.setFixedSize(500, 570)
+        self.setStyleSheet("""
+            QDialog { background: #17191c; border: 2px solid #d5ad63; }
+            QLabel#secret_title { color: #f2cf83; font-size: 19px; font-weight: 700; }
+            QLabel#secret_body { color: #f4f0e8; font-size: 13px; }
+            QPushButton { background: #d5ad63; color: #24211a; border: 0;
+                          padding: 8px 18px; font-weight: 700; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(12)
+
+        title = QLabel("HERTA · ĐIỀU TA CHỈ NÓI RIÊNG")
+        title.setObjectName("secret_title")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+
+        body = QLabel(text)
+        body.setObjectName("secret_body")
+        body.setWordWrap(True)
+        body.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
+
+        close_button = QPushButton("Đóng")
+        close_button.clicked.connect(self.close)
+        layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignRight)
+
+
 HEADPAT_LINES = [
-    ("Xoa đầu làm gì thế hả cậu... Đừng có tưởng thế là tớ thích đâu nhé!", "blush"),
-    ("Lại xoa nữa à? Tóc tôi rối hết cả lên rồi đây này, cậu chịu trách nhiệm đi!", "angry"),
-    ("Hừm... lực tay cũng vừa phải đấy. Nhưng đừng có làm quá, tớ ngại đấy...", "blush"),
-    ("Cậu rảnh quá ha? Xoa thêm lần nữa là tôi phạt giảm volume của cậu đấy!", "idle"),
+    ("Xoa đầu làm gì thế hả cậu... Đừng có tưởng thế là tớ thích đâu nhé!", "blush", "headpat_blush.ogg"),
+    ("Lại xoa nữa à? Tóc tôi rối hết cả lên rồi đây này, cậu chịu trách nhiệm đi!", "angry", "headpat_tangled.ogg"),
+    ("Hừm... lực tay cũng vừa phải đấy. Nhưng đừng có làm quá, tớ ngại đấy...", "blush", "headpat_gentle.ogg"),
+    ("Cậu rảnh quá ha? Xoa thêm lần nữa là tôi phạt giảm volume của cậu đấy!", "idle", "headpat_threat.ogg"),
+    ("...Tay cậu ấm thật. Tôi chỉ nói vậy thôi, đừng có đắc ý!", "blush", "headpat_warm.ogg"),
+    ("Chải tóc bằng tay kiểu gì thế? Đưa lược đây, đồ hậu đậu!", "angry", "headpat_scold.ogg"),
+    ("Được rồi, thêm một chút nữa thôi. Nhưng đây không phải phần thưởng đâu!", "blush", "headpat_one_more.ogg"),
 ]
 
 POKE_LINES = [
-    ("Chọc má tôi làm gì?! Cậu nghĩ mình đang rảnh lắm à?", "angry"),
-    ("Má tôi không phải chỗ để cậu chọc hoài đâu nhé! Bỏ tay ra ngay!", "angry"),
+    ("Chọc má tôi làm gì?! Cậu nghĩ mình đang rảnh lắm à?", "angry", "poke_angry.ogg"),
+    ("Má tôi không phải chỗ để cậu chọc hoài đâu nhé! Bỏ tay ra ngay!", "angry", "poke_stop.ogg"),
 ]
 
 
 class HertaAvatarWindow(QWidget):
     """Cửa sổ Herta 2.5D trong suốt, Visualizer FFT, né chuột xuyên thấu và Menu chuột phải."""
 
-    def __init__(self, bus, config, on_open_settings, on_reset_audio):
+    def __init__(self, bus, config, on_open_settings, on_reset_audio,
+                 on_test_feature=None, features_meta=None, on_secret_voice=None):
         super().__init__()
         self.bus = bus
         self.config = config
         self.on_open_settings = on_open_settings
         self.on_reset_audio = on_reset_audio
+        self.on_test_feature = on_test_feature
+        self.on_secret_voice = on_secret_voice
+        self.features_meta = features_meta or []
 
         self.bridge = UiBridge()
         self.bridge.display_signal.connect(self._apply_display)
@@ -52,6 +99,7 @@ class HertaAvatarWindow(QWidget):
         self._headpat_idx = 0
         self._poke_idx = 0
         self._last_react_time = 0.0
+        self._secret_dialogue = None
 
         # Trạng thái làm mờ & bấm xuyên qua khi hover
         self._anim_cfg = dict(config.get("avatar_anim", {}))
@@ -75,6 +123,8 @@ class HertaAvatarWindow(QWidget):
             "VISUALIZER_DATA",
             lambda d: self.bridge.visualizer_signal.emit(d.get("bars", [])),
         )
+        self.bus.subscribe("SECRET_DIALOGUE_START", self._show_secret_dialogue)
+        self.bus.subscribe("SPEECH_FINISHED", self._on_speech_finished)
 
         self._last_tick = time.time()
         self._anim_timer = QTimer(self)
@@ -170,13 +220,35 @@ class HertaAvatarWindow(QWidget):
         if bars:
             self.fft_bars = bars[:12]
 
+    def _show_secret_dialogue(self, payload: dict) -> None:
+        if self._secret_dialogue is not None:
+            self._secret_dialogue.close()
+        self._secret_dialogue = SecretDialogueWindow(payload.get("text", ""), self)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            self._secret_dialogue.move(area.center() - self._secret_dialogue.rect().center())
+        self._secret_dialogue.show()
+        self._secret_dialogue.raise_()
+
+    def _on_speech_finished(self, payload: dict) -> None:
+        if payload.get("source") == "secret_easter_egg" and self._secret_dialogue is not None:
+            self._secret_dialogue.close()
+            self._secret_dialogue = None
+
     def _rig_offset(self) -> tuple[float, float]:
         ox = (self.width() - self.rig.size) / 2.0
         oy = 86.0
         return ox, oy
 
-    def _trigger_reaction(self, text: str, mood: str) -> None:
+    def _trigger_reaction(self, text: str, mood: str, voice_file: str | None = None) -> None:
         self._apply_display(mood, text)
+        voice_path = None
+        if voice_file:
+            candidate = os.path.abspath(os.path.join(
+                "voice_output", "avatar_interactions", voice_file))
+            if os.path.isfile(candidate):
+                voice_path = candidate
         self.bus.publish(
             "SPEECH_REQUEST",
             {
@@ -184,6 +256,7 @@ class HertaAvatarWindow(QWidget):
                 "mood": mood,
                 "priority": "NORMAL",
                 "duration_ms": 3000,
+                "voice_path": voice_path,
             },
         )
 
@@ -277,9 +350,9 @@ class HertaAvatarWindow(QWidget):
         now = time.time()
         if event_name == "headpat" and (now - self._last_react_time > 1.8):
             self._last_react_time = now
-            line, mood = HEADPAT_LINES[self._headpat_idx % len(HEADPAT_LINES)]
+            line, mood, voice_file = HEADPAT_LINES[self._headpat_idx % len(HEADPAT_LINES)]
             self._headpat_idx += 1
-            self._trigger_reaction(line, mood)
+            self._trigger_reaction(line, mood, voice_file)
 
         if self._drag_pos and (event.buttons() & Qt.MouseButton.LeftButton):
             if (event.globalPosition().toPoint() - self._press_global_pos).manhattanLength() > 5:
@@ -295,9 +368,9 @@ class HertaAvatarWindow(QWidget):
             now = time.time()
             if action == "poke_cheek" and (now - self._last_react_time > 1.4):
                 self._last_react_time = now
-                line, mood = POKE_LINES[self._poke_idx % len(POKE_LINES)]
+                line, mood, voice_file = POKE_LINES[self._poke_idx % len(POKE_LINES)]
                 self._poke_idx += 1
-                self._trigger_reaction(line, mood)
+                self._trigger_reaction(line, mood, voice_file)
 
         self._drag_pos = None
         self._press_global_pos = None
@@ -311,11 +384,23 @@ class HertaAvatarWindow(QWidget):
             lambda: self._trigger_reaction(
                 "Hứ! Bấm cái gì mà bấm? Ngồi thẳng cái lưng lên đi, cậu nghe tôi nói không?",
                 "angry",
+                "avatar_test.ogg",
             )
         )
 
         settings_act = QAction("Cài đặt hệ thống (Settings)", self)
         settings_act.triggered.connect(self.on_open_settings)
+
+        test_menu = menu.addMenu("Chạy thử tính năng")
+        for meta in self.features_meta:
+            feature_id = meta.get("id")
+            if feature_id not in {"f02_auto_eq", "f03_posture_pan", "f04_anti_sleep", "f05_herta_dice"}:
+                continue
+            action = QAction(f"{meta.get('name', feature_id)} [{feature_id}]", self)
+            action.setEnabled(self.on_test_feature is not None)
+            action.triggered.connect(
+                lambda _checked=False, fid=feature_id: self.on_test_feature(fid))
+            test_menu.addAction(action)
 
         reset_act = QAction("Khôi phục âm thanh gốc ngay", self)
         reset_act.triggered.connect(self.on_reset_audio)
